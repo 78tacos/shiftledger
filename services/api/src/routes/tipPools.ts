@@ -1,4 +1,5 @@
 import type { FastifyPluginAsync } from 'fastify';
+import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import type { Db } from '../db.js';
 import { computePayouts, defaultPointsForRole } from '../lib/tips.js';
@@ -50,6 +51,43 @@ type PayoutRow = {
   points: string;
   amount_cents: number;
 };
+
+type LockedPoolRow = {
+  id: string;
+  restaurant_id: string;
+  service_period_id: string;
+  status: TipPoolStatus;
+  total_cents: number;
+};
+
+type TxResult = { ok: true } | { ok: false; code: number; error: string };
+
+async function withTransaction(
+  db: Db,
+  fn: (client: PoolClient) => Promise<TxResult>,
+): Promise<TxResult> {
+  const client = await db.connect();
+  let inTx = false;
+  try {
+    await client.query('BEGIN');
+    inTx = true;
+    const result = await fn(client);
+    if (result.ok) {
+      await client.query('COMMIT');
+    } else {
+      await client.query('ROLLBACK');
+    }
+    inTx = false;
+    return result;
+  } catch (err) {
+    if (inTx) {
+      await client.query('ROLLBACK').catch(() => undefined);
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+}
 
 function mapPool(row: PoolRow) {
   return {
@@ -204,27 +242,42 @@ export const tipPoolRoutes: FastifyPluginAsync<{ db: Db }> = async (app, opts) =
     if (!parsed.success) {
       return reply.code(400).send({ error: 'staffId and amountCents (> 0) are required' });
     }
-    const poolResult = await db.query<PoolRow>(
-      `${POOL_SELECT} WHERE tp.id = $1 AND tp.restaurant_id = $2`,
-      [id, request.user.restaurantId],
-    );
-    const pool = poolResult.rows[0];
-    if (!pool) {
-      return reply.code(404).send({ error: 'Tip pool not found' });
-    }
-    if (pool.status !== 'open') {
-      return reply.code(409).send({ error: 'Pool is closed' });
-    }
-    const staff = await db.query<{ id: string }>(
-      `SELECT id FROM staff WHERE id = $1 AND restaurant_id = $2 AND active = true`,
-      [parsed.data.staffId, request.user.restaurantId],
-    );
-    if (!staff.rows[0]) {
-      return reply.code(400).send({ error: 'Staff not found' });
-    }
-    const client = await db.connect();
-    try {
-      await client.query('BEGIN');
+
+    const txResult = await withTransaction(db, async (client) => {
+      const poolResult = await client.query<LockedPoolRow>(
+        `
+        SELECT id, restaurant_id, service_period_id, status, total_cents
+        FROM tip_pools
+        WHERE id = $1 AND restaurant_id = $2
+        FOR UPDATE
+        `,
+        [id, request.user.restaurantId],
+      );
+      const pool = poolResult.rows[0];
+      if (!pool) {
+        return { ok: false, code: 404, error: 'Tip pool not found' };
+      }
+      if (pool.status !== 'open') {
+        return { ok: false, code: 409, error: 'Pool is closed' };
+      }
+      const staff = await client.query<{ id: string }>(
+        `SELECT id FROM staff WHERE id = $1 AND restaurant_id = $2 AND active = true`,
+        [parsed.data.staffId, request.user.restaurantId],
+      );
+      if (!staff.rows[0]) {
+        return { ok: false, code: 400, error: 'Staff not found' };
+      }
+      const updatedPool = await client.query(
+        `
+        UPDATE tip_pools
+        SET total_cents = total_cents + $2
+        WHERE id = $1 AND restaurant_id = $3 AND status = 'open'
+        `,
+        [id, parsed.data.amountCents, request.user.restaurantId],
+      );
+      if (updatedPool.rowCount !== 1) {
+        return { ok: false, code: 409, error: 'Pool is closed' };
+      }
       await client.query(
         `
         INSERT INTO tip_contributions (tip_pool_id, staff_id, amount_cents, source)
@@ -232,22 +285,17 @@ export const tipPoolRoutes: FastifyPluginAsync<{ db: Db }> = async (app, opts) =
         `,
         [id, parsed.data.staffId, parsed.data.amountCents, parsed.data.source],
       );
-      await client.query(
-        `
-        UPDATE tip_pools
-        SET total_cents = total_cents + $2
-        WHERE id = $1
-        `,
-        [id, parsed.data.amountCents],
-      );
-      await client.query('COMMIT');
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
+      return { ok: true };
+    });
+
+    if (!txResult.ok) {
+      return reply.code(txResult.code).send({ error: txResult.error });
     }
-    const updated = await db.query<PoolRow>(`${POOL_SELECT} WHERE tp.id = $1`, [id]);
+
+    const updated = await db.query<PoolRow>(
+      `${POOL_SELECT} WHERE tp.id = $1 AND tp.restaurant_id = $2`,
+      [id, request.user.restaurantId],
+    );
     const bundle = await loadBundle(db, id);
     return { pool: mapPool(updated.rows[0]), ...bundle };
   });
@@ -258,52 +306,72 @@ export const tipPoolRoutes: FastifyPluginAsync<{ db: Db }> = async (app, opts) =
     if (!parsed.success) {
       return reply.code(400).send({ error: 'Invalid allocations' });
     }
-    const poolResult = await db.query<PoolRow>(
-      `${POOL_SELECT} WHERE tp.id = $1 AND tp.restaurant_id = $2`,
-      [id, request.user.restaurantId],
-    );
-    const pool = poolResult.rows[0];
-    if (!pool) {
-      return reply.code(404).send({ error: 'Tip pool not found' });
-    }
-    if (pool.status !== 'open') {
-      return reply.code(409).send({ error: 'Pool is already closed' });
-    }
 
-    let allocations = parsed.data.allocations;
-    if (!allocations || allocations.length === 0) {
-      const workers = await db.query<{ staff_id: string; role_on_shift: StaffRole }>(
+    const txResult = await withTransaction(db, async (client) => {
+      const poolResult = await client.query<LockedPoolRow>(
         `
-        SELECT DISTINCT sh.staff_id, sh.role_on_shift
-        FROM shifts sh
-        WHERE sh.service_period_id = $1
-          AND sh.restaurant_id = $2
-          AND sh.status IN ('open', 'closed')
+        SELECT id, restaurant_id, service_period_id, status, total_cents
+        FROM tip_pools
+        WHERE id = $1 AND restaurant_id = $2
+        FOR UPDATE
         `,
-        [pool.service_period_id, request.user.restaurantId],
+        [id, request.user.restaurantId],
       );
-      allocations = workers.rows
-        .map((row) => ({
-          staffId: row.staff_id,
-          points: defaultPointsForRole(row.role_on_shift),
-        }))
-        .filter((row) => row.points > 0);
-    }
-    if (allocations.length === 0) {
-      return reply.code(400).send({ error: 'No point allocations — pass allocations or clock in FOH first' });
-    }
+      const pool = poolResult.rows[0];
+      if (!pool) {
+        return { ok: false, code: 404, error: 'Tip pool not found' };
+      }
+      if (pool.status !== 'open') {
+        return { ok: false, code: 409, error: 'Pool is already closed' };
+      }
 
-    let payouts;
-    try {
-      payouts = computePayouts(pool.total_cents, allocations);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Invalid allocations';
-      return reply.code(400).send({ error: message });
-    }
+      let allocations = parsed.data.allocations;
+      if (!allocations || allocations.length === 0) {
+        const workers = await client.query<{ staff_id: string; role_on_shift: StaffRole }>(
+          `
+          SELECT DISTINCT sh.staff_id, sh.role_on_shift
+          FROM shifts sh
+          WHERE sh.service_period_id = $1
+            AND sh.restaurant_id = $2
+            AND sh.status IN ('open', 'closed')
+          `,
+          [pool.service_period_id, request.user.restaurantId],
+        );
+        allocations = workers.rows
+          .map((row) => ({
+            staffId: row.staff_id,
+            points: defaultPointsForRole(row.role_on_shift),
+          }))
+          .filter((row) => row.points > 0);
+      }
+      if (allocations.length === 0) {
+        return {
+          ok: false,
+          code: 400,
+          error: 'No point allocations — pass allocations or clock in FOH first',
+        };
+      }
 
-    const client = await db.connect();
-    try {
-      await client.query('BEGIN');
+      let payouts;
+      try {
+        payouts = computePayouts(pool.total_cents, allocations);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Invalid allocations';
+        return { ok: false, code: 400, error: message };
+      }
+
+      const closedPool = await client.query(
+        `
+        UPDATE tip_pools
+        SET status = 'closed', closed_at = now()
+        WHERE id = $1 AND restaurant_id = $2 AND status = 'open'
+        `,
+        [id, request.user.restaurantId],
+      );
+      if (closedPool.rowCount !== 1) {
+        return { ok: false, code: 409, error: 'Pool is already closed' };
+      }
+
       await client.query(`DELETE FROM tip_payouts WHERE tip_pool_id = $1`, [id]);
       for (const payout of payouts) {
         await client.query(
@@ -314,23 +382,17 @@ export const tipPoolRoutes: FastifyPluginAsync<{ db: Db }> = async (app, opts) =
           [id, payout.staffId, payout.points, payout.amountCents],
         );
       }
-      await client.query(
-        `
-        UPDATE tip_pools
-        SET status = 'closed', closed_at = now()
-        WHERE id = $1
-        `,
-        [id],
-      );
-      await client.query('COMMIT');
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
+      return { ok: true };
+    });
+
+    if (!txResult.ok) {
+      return reply.code(txResult.code).send({ error: txResult.error });
     }
 
-    const updated = await db.query<PoolRow>(`${POOL_SELECT} WHERE tp.id = $1`, [id]);
+    const updated = await db.query<PoolRow>(
+      `${POOL_SELECT} WHERE tp.id = $1 AND tp.restaurant_id = $2`,
+      [id, request.user.restaurantId],
+    );
     const bundle = await loadBundle(db, id);
     return { pool: mapPool(updated.rows[0]), ...bundle };
   });
