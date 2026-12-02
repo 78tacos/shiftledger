@@ -9,20 +9,26 @@ export function formatHours(hours: number): string {
   return `${hours.toFixed(2)} h`;
 }
 
-export function isoDate(d = new Date()): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+export function isoDate(timeZone: string, d = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(d);
+  const field = (type: 'year' | 'month' | 'day') =>
+    parts.find((part) => part.type === type)!.value;
+  return `${field('year')}-${field('month')}-${field('day')}`;
 }
 
 /** Last Friday, always distinct from today (if today is Friday, go back a week). */
-export function lastFriday(from = new Date()): string {
-  const d = new Date(from);
-  const dow = d.getDay(); // Sun=0 ... Fri=5
-  const delta = dow === 5 ? 7 : (dow + 2) % 7;
-  d.setDate(d.getDate() - delta);
-  return isoDate(d);
+export function lastFriday(timeZone: string, from = new Date()): string {
+  // Represent the restaurant's calendar day in UTC for date arithmetic. This
+  // avoids both browser-zone lookups and elapsed-hour math across DST.
+  const day = new Date(`${isoDate(timeZone, from)}T00:00:00Z`);
+  const delta = (day.getUTCDay() + 2) % 7 || 7;
+  day.setUTCDate(day.getUTCDate() - delta);
+  return day.toISOString().slice(0, 10);
 }
 
 export function formatTime(iso: string | null, timeZone: string): string {
