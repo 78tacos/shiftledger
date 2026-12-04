@@ -13,7 +13,7 @@
     "dev:api": "npm run dev -w @shiftledger/api",
     "dev:web": "npm run dev -w @shiftledger/web",
     "build": "npm run build -w @shiftledger/api && npm run build -w @shiftledger/web",
-    "test": "npm run test -w @shiftledger/api",
+    "test": "npm run test -w @shiftledger/api && npm run test -w @shiftledger/web",
     "migrate": "npm run migrate -w @shiftledger/api",
     "smoke": "node scripts/smoke.mjs"
   },

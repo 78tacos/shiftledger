@@ -11,7 +11,13 @@ export type PayoutResult = {
   amountCents: number;
 };
 
-const POINTS_SCALE = 100;
+export type ShiftRoleEntry = {
+  staffId: string;
+  roleOnShift: StaffRole;
+};
+
+export const POINTS_SCALE = 100;
+export const MIN_POINTS = 0.01;
 
 export function defaultPointsForRole(role: StaffRole): number {
   switch (role) {
@@ -33,6 +39,26 @@ export function defaultPointsForRole(role: StaffRole): number {
 }
 
 /**
+ * Derive default FOH tip-pool allocations from worked shifts in a service period.
+ * When a staff member worked multiple roles in the same period, uses the highest
+ * role point value rather than emitting duplicate staffId entries.
+ */
+export function defaultAllocationsFromShifts(shifts: ShiftRoleEntry[]): PayoutInput[] {
+  const byStaff = new Map<string, number>();
+  for (const shift of shifts) {
+    const points = defaultPointsForRole(shift.roleOnShift);
+    if (points <= 0) {
+      continue;
+    }
+    const prev = byStaff.get(shift.staffId) ?? 0;
+    if (points > prev) {
+      byStaff.set(shift.staffId, points);
+    }
+  }
+  return Array.from(byStaff, ([staffId, points]) => ({ staffId, points }));
+}
+
+/**
  * Split `totalCents` using points. Amounts are integer cents and always sum
  * back to the pool total (largest-remainder / Hamilton method).
  */
@@ -45,7 +71,7 @@ export function computePayouts(totalCents: number, allocations: PayoutInput[]): 
   }
 
   const seen = new Set<string>();
-  for (const allocation of allocations) {
+  const scaled = allocations.map((allocation) => {
     if (!allocation.staffId) {
       throw new Error('staffId is required');
     }
@@ -53,16 +79,19 @@ export function computePayouts(totalCents: number, allocations: PayoutInput[]): 
       throw new Error(`duplicate staffId ${allocation.staffId}`);
     }
     seen.add(allocation.staffId);
-    if (!Number.isFinite(allocation.points) || allocation.points <= 0) {
-      throw new Error('points must be > 0');
+    if (!Number.isFinite(allocation.points) || allocation.points < MIN_POINTS) {
+      throw new Error(`points must be >= ${MIN_POINTS}`);
     }
-  }
-
-  const scaled = allocations.map((allocation) => ({
-    staffId: allocation.staffId,
-    points: allocation.points,
-    pointsScaled: Math.round(allocation.points * POINTS_SCALE),
-  }));
+    const pointsScaled = Math.round(allocation.points * POINTS_SCALE);
+    if (pointsScaled <= 0) {
+      throw new Error(`points must be >= ${MIN_POINTS}`);
+    }
+    return {
+      staffId: allocation.staffId,
+      points: pointsScaled / POINTS_SCALE,
+      pointsScaled,
+    };
+  });
 
   const totalPointsScaled = scaled.reduce((sum, row) => sum + row.pointsScaled, 0);
   if (totalPointsScaled <= 0) {

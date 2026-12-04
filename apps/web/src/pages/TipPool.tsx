@@ -3,7 +3,8 @@ import { api } from '../api/client';
 import { Money } from '../components/Money';
 import { formatCents, formatDate, isoDate, lastFriday, roleLabel } from '../lib/format';
 import { useSession } from '../lib/session';
-import type { ServicePeriod, StaffMember, TipContribution, TipPayout, TipPool as TipPoolType, TipSource } from '../types';
+import { buildPointDraft } from '../lib/tipPool';
+import type { ServicePeriod, Shift, StaffMember, TipContribution, TipPayout, TipPool as TipPoolType, TipSource } from '../types';
 
 type PoolBundle = {
   pool: TipPoolType;
@@ -16,6 +17,7 @@ export function TipPool() {
   const [periods, setPeriods] = useState<ServicePeriod[]>([]);
   const [periodId, setPeriodId] = useState<string>('');
   const [bundle, setBundle] = useState<PoolBundle | null>(null);
+  const [periodShifts, setPeriodShifts] = useState<Shift[]>([]);
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [staffId, setStaffId] = useState('');
   const [amount, setAmount] = useState('40.00');
@@ -43,22 +45,38 @@ export function TipPool() {
       .catch((err: unknown) => setError(err instanceof Error ? err.message : 'Failed to load'));
   }, [from, to]);
 
-  useEffect(() => {
-    if (!periodId) return;
-    api<PoolBundle>(`/tip-pools/${periodId}`)
-      .then(setBundle)
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : 'Failed to load pool'));
-  }, [periodId]);
+  const selectedPeriod = useMemo(
+    () => periods.find((period) => period.id === periodId) ?? null,
+    [periods, periodId],
+  );
 
-  const pointDraft = useMemo(() => {
-    const foH = staff.filter((s) => s.role === 'server' || s.role === 'host' || s.role === 'bartender');
-    return foH.map((s) => ({
-      staffId: s.id,
-      name: s.displayName,
-      role: s.role,
-      points: s.role === 'host' ? 0.5 : s.role === 'bartender' ? 0.8 : 1,
-    }));
-  }, [staff]);
+  useEffect(() => {
+    if (!periodId || !selectedPeriod) return;
+    let cancelled = false;
+    setError(null);
+    setPeriodShifts([]);
+    Promise.all([
+      api<PoolBundle>(`/tip-pools/${periodId}`),
+      api<{ shifts: Shift[] }>(`/shifts?date=${selectedPeriod.serviceDate}`),
+    ])
+      .then(([poolRes, shiftRes]) => {
+        if (cancelled) return;
+        setBundle(poolRes);
+        setPeriodShifts(shiftRes.shifts);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : 'Failed to load pool');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [periodId, selectedPeriod]);
+
+  const pointDraft = useMemo(
+    () => buildPointDraft(periodShifts, periodId),
+    [periodShifts, periodId],
+  );
 
   async function contribute(event: FormEvent) {
     event.preventDefault();
@@ -92,9 +110,7 @@ export function TipPool() {
     try {
       const next = await api<PoolBundle>(`/tip-pools/${bundle.pool.id}/close`, {
         method: 'POST',
-        body: JSON.stringify({
-          allocations: pointDraft.map((row) => ({ staffId: row.staffId, points: row.points })),
-        }),
+        body: JSON.stringify({}),
       });
       setBundle(next);
     } catch (err) {

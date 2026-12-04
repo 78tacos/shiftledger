@@ -484,11 +484,20 @@ class FakeTipPoolDb {
       if (this.opts.failOnInsertTable === 'tip_payouts') {
         throw new Error('simulated tip_payouts insert failure');
       }
+      const tipPoolId = String(params[0]);
+      const staffId = String(params[1]);
+      const points = Number(Number(params[2]).toFixed(2));
+      if (!(points > 0)) {
+        throw new Error('new row for relation "tip_payouts" violates check constraint "tip_payouts_points_check"');
+      }
+      if (state.payouts.some((p) => p.tip_pool_id === tipPoolId && p.staff_id === staffId)) {
+        throw new Error('duplicate key value violates unique constraint "tip_payouts_tip_pool_id_staff_id_key"');
+      }
       state.payouts.push({
         id: `payout-${this.nextRowId++}`,
-        tip_pool_id: String(params[0]),
-        staff_id: String(params[1]),
-        points: Number(params[2]),
+        tip_pool_id: tipPoolId,
+        staff_id: staffId,
+        points,
         amount_cents: Number(params[3]),
       });
       return { rows: [], rowCount: 1 };
@@ -978,5 +987,115 @@ describe('tipPoolRoutes transactional locking and TOCTOU safety', () => {
     assert.equal(dbFailPayout.committed.payouts.length, 0);
     dbFailPayout.assertLedgerBalanced();
     await appFailPayout.close();
+  });
+
+  it('auto-closes cleanly when staff cover multiple FOH roles in the same service period', async () => {
+    const db = new FakeTipPoolDb({ initialTotalCents: 28000 });
+    db.shifts = [
+      // SERVER_A worked both host (0.5) and server (1.0) -> should get 1.0 once
+      {
+        service_period_id: PERIOD_ID,
+        restaurant_id: RESTAURANT_ID,
+        staff_id: SERVER_A,
+        role_on_shift: 'host',
+        status: 'closed',
+      },
+      {
+        service_period_id: PERIOD_ID,
+        restaurant_id: RESTAURANT_ID,
+        staff_id: SERVER_A,
+        role_on_shift: 'server',
+        status: 'open',
+      },
+      // HOST_A worked both bartender (0.8) and host (0.5) -> should get 0.8 once
+      {
+        service_period_id: PERIOD_ID,
+        restaurant_id: RESTAURANT_ID,
+        staff_id: HOST_A,
+        role_on_shift: 'bartender',
+        status: 'open',
+      },
+      {
+        service_period_id: PERIOD_ID,
+        restaurant_id: RESTAURANT_ID,
+        staff_id: HOST_A,
+        role_on_shift: 'host',
+        status: 'closed',
+      },
+      // MANAGER_ID worked a server shift -> should get 1.0 based on role_on_shift
+      {
+        service_period_id: PERIOD_ID,
+        restaurant_id: RESTAURANT_ID,
+        staff_id: MANAGER_ID,
+        role_on_shift: 'server',
+        status: 'open',
+      },
+      // SERVER_B was only scheduled (never worked) -> excluded
+      {
+        service_period_id: PERIOD_ID,
+        restaurant_id: RESTAURANT_ID,
+        staff_id: SERVER_B,
+        role_on_shift: 'server',
+        status: 'scheduled',
+      },
+    ];
+    const app = await buildApp(db);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/tip-pools/${POOL_ID}/close`,
+      payload: {},
+    });
+    assert.equal(res.statusCode, 200);
+
+    const body = res.json();
+    assert.equal(body.pool.status, 'closed');
+    assert.equal(body.payouts.length, 3);
+    const byStaff = new Map<string, { points: number; amountCents: number }>(
+      body.payouts.map((p: { staffId: string; points: number; amountCents: number }) => [
+        p.staffId,
+        { points: p.points, amountCents: p.amountCents },
+      ]),
+    );
+    assert.equal(byStaff.get(SERVER_A)?.points, 1);
+    assert.equal(byStaff.get(HOST_A)?.points, 0.8);
+    assert.equal(byStaff.get(MANAGER_ID)?.points, 1);
+    assert.equal(byStaff.has(SERVER_B), false);
+    assert.equal(byStaff.get(SERVER_A)?.amountCents, 10000);
+    assert.equal(byStaff.get(MANAGER_ID)?.amountCents, 10000);
+    assert.equal(byStaff.get(HOST_A)?.amountCents, 8000);
+    db.assertLedgerBalanced();
+    await app.close();
+  });
+
+  it('rejects sub-0.01 points before DB insertion and accepts 0.01 points', async () => {
+    const db = new FakeTipPoolDb({ initialTotalCents: 1000 });
+    const app = await buildApp(db);
+
+    for (const badPoints of [0, 0.001, 0.004, 0.009, -0.5]) {
+      const badRes = await app.inject({
+        method: 'POST',
+        url: `/tip-pools/${POOL_ID}/close`,
+        payload: {
+          allocations: [{ staffId: SERVER_A, points: badPoints }],
+        },
+      });
+      assert.equal(badRes.statusCode, 400, `expected 400 for points=${badPoints}`);
+      assert.equal(db.committed.pools.get(POOL_ID)?.status, 'open');
+      assert.equal(db.committed.payouts.length, 0);
+    }
+
+    const okRes = await app.inject({
+      method: 'POST',
+      url: `/tip-pools/${POOL_ID}/close`,
+      payload: {
+        allocations: [{ staffId: SERVER_A, points: 0.01 }],
+      },
+    });
+    assert.equal(okRes.statusCode, 200);
+    assert.equal(okRes.json().payouts[0].points, 0.01);
+    assert.equal(okRes.json().payouts[0].amountCents, 1000);
+    db.assertLedgerBalanced();
+    await app.close();
   });
 });
