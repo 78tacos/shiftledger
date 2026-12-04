@@ -6,8 +6,8 @@ import type { LaborRow } from '../types';
 
 export function Labor() {
   const { user } = useSession();
-  const [from, setFrom] = useState(lastFriday());
-  const [to, setTo] = useState(isoDate());
+  const [from, setFrom] = useState(() => lastFriday(user.timezone));
+  const [to, setTo] = useState(() => isoDate(user.timezone));
   const [rows, setRows] = useState<LaborRow[]>([]);
   const [totalHours, setTotalHours] = useState(0);
   const [error, setError] = useState<string | null>(null);

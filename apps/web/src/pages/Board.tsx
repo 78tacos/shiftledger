@@ -8,7 +8,7 @@ import type { Shift } from '../types';
 
 export function Board() {
   const { user } = useSession();
-  const [date, setDate] = useState(isoDate());
+  const [date, setDate] = useState(() => isoDate(user.timezone));
   const [shifts, setShifts] = useState<Shift[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -45,10 +45,10 @@ export function Board() {
         </div>
         <div className="row">
           <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-          <button className="btn secondary" type="button" onClick={() => setDate(isoDate())}>
+          <button className="btn secondary" type="button" onClick={() => setDate(isoDate(user.timezone))}>
             Tonight
           </button>
-          <button className="btn ghost" type="button" onClick={() => setDate(lastFriday())}>
+          <button className="btn ghost" type="button" onClick={() => setDate(lastFriday(user.timezone))}>
             Last Friday
           </button>
         </div>
