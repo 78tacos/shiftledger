@@ -55,19 +55,24 @@ export function TipPool() {
     let cancelled = false;
     setError(null);
     setPeriodShifts([]);
-    Promise.all([
+    Promise.allSettled([
       api<PoolBundle>(`/tip-pools/${periodId}`),
       api<{ shifts: Shift[] }>(`/shifts?date=${selectedPeriod.serviceDate}`),
-    ])
-      .then(([poolRes, shiftRes]) => {
-        if (cancelled) return;
-        setBundle(poolRes);
-        setPeriodShifts(shiftRes.shifts);
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        setError(err instanceof Error ? err.message : 'Failed to load pool');
-      });
+    ]).then(([poolResult, shiftResult]) => {
+      if (cancelled) return;
+      if (poolResult.status === 'fulfilled') {
+        setBundle(poolResult.value);
+        if (shiftResult.status === 'fulfilled') {
+          setPeriodShifts(shiftResult.value.shifts);
+        } else {
+          const err: unknown = shiftResult.reason;
+          setError(err instanceof Error ? err.message : 'Failed to load shifts');
+        }
+        return;
+      }
+      const err: unknown = poolResult.reason;
+      setError(err instanceof Error ? err.message : 'Failed to load pool');
+    });
     return () => {
       cancelled = true;
     };
