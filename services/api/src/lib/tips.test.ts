@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { computePayouts, defaultPointsForRole } from './tips.ts';
+import { MIN_POINTS, computePayouts, defaultAllocationsFromShifts, defaultPointsForRole } from './tips.ts';
 
 describe('computePayouts', () => {
   it('splits the Friday demo pool (24750 cents, 3 servers + host 0.5) with no leftover cents', () => {
@@ -41,9 +41,30 @@ describe('computePayouts', () => {
     assert.equal(host?.amountCents, 33);
   });
 
-  it('rejects empty allocations and non-positive points', () => {
+  it('rejects empty allocations and points below MIN_POINTS (0.01)', () => {
+    assert.equal(MIN_POINTS, 0.01);
     assert.throws(() => computePayouts(10, []), /at least one allocation/);
-    assert.throws(() => computePayouts(10, [{ staffId: 'a', points: 0 }]), /points must be > 0/);
+    for (const badPoints of [0, -1, 0.001, 0.004, 0.009, Number.NaN, Number.POSITIVE_INFINITY]) {
+      assert.throws(
+        () => computePayouts(10, [{ staffId: 'a', points: badPoints }]),
+        /points must be >= 0\.01/,
+        `expected points=${badPoints} to be rejected`,
+      );
+    }
+  });
+
+  it('accepts minimum points (0.01) and normalizes points to 2 decimal places', () => {
+    const payouts = computePayouts(100, [
+      { staffId: 'a', points: 0.01 },
+      { staffId: 'b', points: 0.01 },
+    ]);
+    assert.deepEqual(payouts, [
+      { staffId: 'a', points: 0.01, amountCents: 50 },
+      { staffId: 'b', points: 0.01, amountCents: 50 },
+    ]);
+
+    const rounded = computePayouts(100, [{ staffId: 'a', points: 1.234 }]);
+    assert.deepEqual(rounded, [{ staffId: 'a', points: 1.23, amountCents: 100 }]);
   });
 });
 
@@ -54,5 +75,30 @@ describe('defaultPointsForRole', () => {
     assert.equal(defaultPointsForRole('host'), 0.5);
     assert.equal(defaultPointsForRole('cook'), 0);
     assert.equal(defaultPointsForRole('manager'), 0);
+  });
+});
+
+describe('defaultAllocationsFromShifts', () => {
+  it('aggregates multi-role shifts per staffId using the highest FOH role points', () => {
+    const allocations = defaultAllocationsFromShifts([
+      { staffId: 'staff-1', roleOnShift: 'host' },
+      { staffId: 'staff-1', roleOnShift: 'server' },
+      { staffId: 'staff-2', roleOnShift: 'bartender' },
+      { staffId: 'staff-2', roleOnShift: 'host' },
+      { staffId: 'staff-3', roleOnShift: 'cook' },
+      { staffId: 'staff-3', roleOnShift: 'bartender' },
+      { staffId: 'staff-4', roleOnShift: 'cook' },
+      { staffId: 'staff-4', roleOnShift: 'manager' },
+    ]);
+
+    assert.deepEqual(allocations, [
+      { staffId: 'staff-1', points: 1 },
+      { staffId: 'staff-2', points: 0.8 },
+      { staffId: 'staff-3', points: 0.8 },
+    ]);
+
+    const payouts = computePayouts(2600, allocations);
+    assert.equal(payouts.length, 3);
+    assert.equal(payouts.reduce((sum, p) => sum + p.amountCents, 0), 2600);
   });
 });

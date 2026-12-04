@@ -2,7 +2,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import type { Db } from '../db.js';
-import { computePayouts, defaultPointsForRole } from '../lib/tips.js';
+import { MIN_POINTS, computePayouts, defaultAllocationsFromShifts } from '../lib/tips.js';
 import type { StaffRole, TipPoolStatus, TipSource } from '../types.js';
 
 const contributionBody = z.object({
@@ -16,7 +16,7 @@ const closeBody = z.object({
     .array(
       z.object({
         staffId: z.string().uuid(),
-        points: z.number().positive(),
+        points: z.number().finite().min(MIN_POINTS),
       }),
     )
     .optional(),
@@ -337,12 +337,12 @@ export const tipPoolRoutes: FastifyPluginAsync<{ db: Db }> = async (app, opts) =
           `,
           [pool.service_period_id, request.user.restaurantId],
         );
-        allocations = workers.rows
-          .map((row) => ({
+        allocations = defaultAllocationsFromShifts(
+          workers.rows.map((row) => ({
             staffId: row.staff_id,
-            points: defaultPointsForRole(row.role_on_shift),
-          }))
-          .filter((row) => row.points > 0);
+            roleOnShift: row.role_on_shift,
+          })),
+        );
       }
       if (allocations.length === 0) {
         return {

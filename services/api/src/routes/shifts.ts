@@ -110,7 +110,7 @@ export const shiftRoutes: FastifyPluginAsync<{ db: Db }> = async (app, opts) => 
     if (!canManageShift(request.user, shift.staff_id)) {
       return reply.code(403).send({ error: 'Not allowed to clock this shift' });
     }
-    if (shift.status === 'open' && shift.clock_in_at) {
+    if (shift.status === 'open') {
       return reply.code(409).send({ error: 'Already clocked in', shift: mapShift(shift) });
     }
     if (shift.status === 'closed') {
@@ -122,6 +122,9 @@ export const shiftRoutes: FastifyPluginAsync<{ db: Db }> = async (app, opts) => 
         UPDATE shifts
         SET status = 'open', clock_in_at = COALESCE(clock_in_at, now())
         WHERE id = $1
+          AND restaurant_id = $2
+          AND status IN ('scheduled', 'no_show')
+          AND clock_out_at IS NULL
         RETURNING *
       )
       SELECT
@@ -144,8 +147,25 @@ export const shiftRoutes: FastifyPluginAsync<{ db: Db }> = async (app, opts) => 
       JOIN staff st ON st.id = sh.staff_id
       LEFT JOIN service_periods sp ON sp.id = sh.service_period_id
       `,
-      [id],
+      [id, request.user.restaurantId],
     );
+    if (!updated.rows[0]) {
+      const current = await db.query<ShiftRow>(
+        `${SHIFT_SELECT} WHERE sh.id = $1 AND sh.restaurant_id = $2`,
+        [id, request.user.restaurantId],
+      );
+      const latest = current.rows[0];
+      if (!latest) {
+        return reply.code(404).send({ error: 'Shift not found' });
+      }
+      if (latest.status === 'closed') {
+        return reply.code(409).send({ error: 'Shift is already closed' });
+      }
+      if (latest.status === 'open') {
+        return reply.code(409).send({ error: 'Already clocked in', shift: mapShift(latest) });
+      }
+      return reply.code(409).send({ error: 'Shift cannot be clocked in' });
+    }
     return { shift: mapShift(updated.rows[0]) };
   });
 
@@ -162,11 +182,11 @@ export const shiftRoutes: FastifyPluginAsync<{ db: Db }> = async (app, opts) => 
     if (!canManageShift(request.user, shift.staff_id)) {
       return reply.code(403).send({ error: 'Not allowed to clock this shift' });
     }
+    if (shift.status === 'closed' || shift.clock_out_at) {
+      return reply.code(409).send({ error: 'Already clocked out' });
+    }
     if (shift.status !== 'open' || !shift.clock_in_at) {
       return reply.code(409).send({ error: 'Clock in before clocking out' });
-    }
-    if (shift.clock_out_at) {
-      return reply.code(409).send({ error: 'Already clocked out' });
     }
     const updated = await db.query<ShiftRow>(
       `
@@ -174,6 +194,10 @@ export const shiftRoutes: FastifyPluginAsync<{ db: Db }> = async (app, opts) => 
         UPDATE shifts
         SET status = 'closed', clock_out_at = now()
         WHERE id = $1
+          AND restaurant_id = $2
+          AND status = 'open'
+          AND clock_in_at IS NOT NULL
+          AND clock_out_at IS NULL
         RETURNING *
       )
       SELECT
@@ -196,8 +220,22 @@ export const shiftRoutes: FastifyPluginAsync<{ db: Db }> = async (app, opts) => 
       JOIN staff st ON st.id = sh.staff_id
       LEFT JOIN service_periods sp ON sp.id = sh.service_period_id
       `,
-      [id],
+      [id, request.user.restaurantId],
     );
+    if (!updated.rows[0]) {
+      const current = await db.query<ShiftRow>(
+        `${SHIFT_SELECT} WHERE sh.id = $1 AND sh.restaurant_id = $2`,
+        [id, request.user.restaurantId],
+      );
+      const latest = current.rows[0];
+      if (!latest) {
+        return reply.code(404).send({ error: 'Shift not found' });
+      }
+      if (latest.status === 'closed' || latest.clock_out_at) {
+        return reply.code(409).send({ error: 'Already clocked out' });
+      }
+      return reply.code(409).send({ error: 'Clock in before clocking out' });
+    }
     return { shift: mapShift(updated.rows[0]) };
   });
 };
