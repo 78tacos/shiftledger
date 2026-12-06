@@ -11,6 +11,7 @@ import { tipPoolRoutes } from './routes/tipPools.js';
 import { sideworkRoutes } from './routes/sidework.js';
 import { laborRoutes } from './routes/labor.js';
 import { staffRoutes } from './routes/staff.js';
+import { apiErrorHandler } from './errorHandler.js';
 
 const env = loadEnv();
 const db = createPool(env.DATABASE_URL);
@@ -30,19 +31,7 @@ await app.register(sideworkRoutes, { db });
 await app.register(laborRoutes, { db });
 await app.register(staffRoutes, { db });
 
-app.setErrorHandler((err: unknown, request, reply) => {
-  const asRecord = err && typeof err === 'object' ? (err as { code?: string; statusCode?: number; message?: string }) : {};
-  if (asRecord.code === '23514') {
-    request.log.warn({ err }, 'check constraint');
-    return reply.code(409).send({
-      error: 'That clock time is invalid (out must be after in). If this is a seed shift, clock-in was later than now — refresh the demo data.',
-    });
-  }
-  request.log.error({ err }, 'request failed');
-  const status = typeof asRecord.statusCode === 'number' ? asRecord.statusCode : 500;
-  const message = err instanceof Error ? err.message : 'Internal Server Error';
-  return reply.code(status >= 400 ? status : 500).send({ error: message });
-});
+app.setErrorHandler(apiErrorHandler);
 
 app.get('/health', async () => ({ ok: true, service: 'shiftledger-api' }));
 

@@ -4,6 +4,10 @@ import type { Db } from '../db.js';
 import { canManageShift } from '../auth/routes.js';
 import type { StaffRole } from '../types.js';
 
+const idParam = z.object({
+  id: z.string().uuid(),
+});
+
 const patchBody = z.object({
   done: z.boolean(),
 });
@@ -36,7 +40,11 @@ export const sideworkRoutes: FastifyPluginAsync<{ db: Db }> = async (app, opts) 
   const { db } = opts;
 
   app.get('/shifts/:id/sidework', { preHandler: app.authenticate }, async (request, reply) => {
-    const { id } = request.params as { id: string };
+    const params = idParam.safeParse(request.params);
+    if (!params.success) {
+      return reply.code(400).send({ error: 'Invalid shift id' });
+    }
+    const { id } = params.data;
     const shift = await db.query<{
       id: string;
       staff_id: string;
@@ -87,7 +95,11 @@ export const sideworkRoutes: FastifyPluginAsync<{ db: Db }> = async (app, opts) 
   });
 
   app.patch('/shift-sidework/:id', { preHandler: app.authenticate }, async (request, reply) => {
-    const { id } = request.params as { id: string };
+    const params = idParam.safeParse(request.params);
+    if (!params.success) {
+      return reply.code(400).send({ error: 'Invalid sidework item id' });
+    }
+    const { id } = params.data;
     const parsed = patchBody.safeParse(request.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: 'done boolean is required' });
