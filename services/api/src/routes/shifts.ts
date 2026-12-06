@@ -8,6 +8,10 @@ const dateQuery = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
 });
 
+const idParam = z.object({
+  id: z.string().uuid(),
+});
+
 type ShiftRow = {
   id: string;
   restaurant_id: string;
@@ -98,7 +102,11 @@ export const shiftRoutes: FastifyPluginAsync<{ db: Db }> = async (app, opts) => 
   });
 
   app.post('/shifts/:id/clock-in', { preHandler: app.authenticate }, async (request, reply) => {
-    const { id } = request.params as { id: string };
+    const params = idParam.safeParse(request.params);
+    if (!params.success) {
+      return reply.code(400).send({ error: 'Invalid shift id' });
+    }
+    const { id } = params.data;
     const existing = await db.query<ShiftRow>(
       `${SHIFT_SELECT} WHERE sh.id = $1 AND sh.restaurant_id = $2`,
       [id, request.user.restaurantId],
@@ -170,7 +178,11 @@ export const shiftRoutes: FastifyPluginAsync<{ db: Db }> = async (app, opts) => 
   });
 
   app.post('/shifts/:id/clock-out', { preHandler: app.authenticate }, async (request, reply) => {
-    const { id } = request.params as { id: string };
+    const params = idParam.safeParse(request.params);
+    if (!params.success) {
+      return reply.code(400).send({ error: 'Invalid shift id' });
+    }
+    const { id } = params.data;
     const existing = await db.query<ShiftRow>(
       `${SHIFT_SELECT} WHERE sh.id = $1 AND sh.restaurant_id = $2`,
       [id, request.user.restaurantId],

@@ -11,6 +11,19 @@ const contributionBody = z.object({
   source: z.enum(['cash', 'card', 'other']).default('cash'),
 });
 
+const idParam = z.object({
+  id: z.string().uuid(),
+});
+
+const periodIdParam = z.object({
+  periodId: z.string().uuid(),
+});
+
+const servicePeriodsQuery = z.object({
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+});
+
 const closeBody = z.object({
   allocations: z
     .array(
@@ -163,13 +176,12 @@ async function loadBundle(db: Db, poolId: string) {
 export const tipPoolRoutes: FastifyPluginAsync<{ db: Db }> = async (app, opts) => {
   const { db } = opts;
 
-  app.get('/service-periods', { preHandler: app.authenticate }, async (request) => {
-    const query = z
-      .object({
-        from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-        to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-      })
-      .parse(request.query);
+  app.get('/service-periods', { preHandler: app.authenticate }, async (request, reply) => {
+    const parsedQuery = servicePeriodsQuery.safeParse(request.query);
+    if (!parsedQuery.success) {
+      return reply.code(400).send({ error: 'from and to must be YYYY-MM-DD' });
+    }
+    const query = parsedQuery.data;
     const result = await db.query<{
       id: string;
       service_date: string;
@@ -214,7 +226,11 @@ export const tipPoolRoutes: FastifyPluginAsync<{ db: Db }> = async (app, opts) =
   });
 
   app.get('/tip-pools/:periodId', { preHandler: app.authenticate }, async (request, reply) => {
-    const { periodId } = request.params as { periodId: string };
+    const params = periodIdParam.safeParse(request.params);
+    if (!params.success) {
+      return reply.code(400).send({ error: 'Invalid service period id' });
+    }
+    const { periodId } = params.data;
     const period = await db.query<{ id: string }>(
       `SELECT id FROM service_periods WHERE id = $1 AND restaurant_id = $2`,
       [periodId, request.user.restaurantId],
@@ -237,7 +253,11 @@ export const tipPoolRoutes: FastifyPluginAsync<{ db: Db }> = async (app, opts) =
   });
 
   app.post('/tip-pools/:id/contributions', { preHandler: app.authenticate }, async (request, reply) => {
-    const { id } = request.params as { id: string };
+    const params = idParam.safeParse(request.params);
+    if (!params.success) {
+      return reply.code(400).send({ error: 'Invalid tip pool id' });
+    }
+    const { id } = params.data;
     const parsed = contributionBody.safeParse(request.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: 'staffId and amountCents (> 0) are required' });
@@ -301,7 +321,11 @@ export const tipPoolRoutes: FastifyPluginAsync<{ db: Db }> = async (app, opts) =
   });
 
   app.post('/tip-pools/:id/close', { preHandler: app.requireManager }, async (request, reply) => {
-    const { id } = request.params as { id: string };
+    const params = idParam.safeParse(request.params);
+    if (!params.success) {
+      return reply.code(400).send({ error: 'Invalid tip pool id' });
+    }
+    const { id } = params.data;
     const parsed = closeBody.safeParse(request.body ?? {});
     if (!parsed.success) {
       return reply.code(400).send({ error: 'Invalid allocations' });
