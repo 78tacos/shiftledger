@@ -26,8 +26,8 @@ export function TipPool() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const from = lastFriday();
-  const to = isoDate();
+  const from = lastFriday(user.timezone);
+  const to = isoDate(user.timezone);
 
   useEffect(() => {
     Promise.all([

@@ -8,7 +8,7 @@ import type { Shift, SideworkItem } from '../types';
 export function Sidework() {
   const { user } = useSession();
   const [params, setParams] = useSearchParams();
-  const [date, setDate] = useState(isoDate());
+  const [date, setDate] = useState(() => isoDate(user.timezone));
   const [shifts, setShifts] = useState<Shift[]>([]);
   const [items, setItems] = useState<SideworkItem[]>([]);
   const [error, setError] = useState<string | null>(null);
