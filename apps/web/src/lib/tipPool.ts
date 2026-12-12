@@ -57,3 +57,49 @@ export function buildPointDraft(shifts: Shift[], servicePeriodId: string): Point
   }
   return Array.from(byStaff.values()).sort((a, b) => a.name.localeCompare(b.name));
 }
+
+export type TipPoolPeriodLoadResult<TPool> = {
+  bundle: TPool | null;
+  shifts: Shift[];
+  poolError: string | null;
+  shiftsError: string | null;
+};
+
+/**
+ * Fetch the tip pool and shift list independently so a shift-list error never
+ * discards a successfully loaded tip pool or blocks contributions / close.
+ */
+export async function loadTipPoolPeriod<TPool>(
+  fetchPool: () => Promise<TPool>,
+  fetchShifts: () => Promise<{ shifts: Shift[] }>,
+): Promise<TipPoolPeriodLoadResult<TPool>> {
+  const [poolResult, shiftsResult] = await Promise.allSettled([fetchPool(), fetchShifts()]);
+
+  if (poolResult.status === 'rejected') {
+    return {
+      bundle: null,
+      shifts: [],
+      poolError: poolResult.reason instanceof Error ? poolResult.reason.message : 'Failed to load pool',
+      shiftsError: null,
+    };
+  }
+
+  if (shiftsResult.status === 'rejected') {
+    return {
+      bundle: poolResult.value,
+      shifts: [],
+      poolError: null,
+      shiftsError:
+        shiftsResult.reason instanceof Error
+          ? shiftsResult.reason.message
+          : 'Could not load worked shifts for points preview',
+    };
+  }
+
+  return {
+    bundle: poolResult.value,
+    shifts: shiftsResult.value.shifts,
+    poolError: null,
+    shiftsError: null,
+  };
+}
