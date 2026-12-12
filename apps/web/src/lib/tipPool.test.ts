@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { Shift } from '../types';
-import { buildPointDraft, defaultPointsForRole } from './tipPool.ts';
+import { buildPointDraft, defaultPointsForRole, loadTipPoolPeriod } from './tipPool.ts';
 
 function makeShift(overrides: Partial<Shift> & Pick<Shift, 'id' | 'staffId' | 'displayName'>): Shift {
   return {
@@ -94,5 +94,50 @@ describe('web tipPool buildPointDraft', () => {
     assert.equal(defaultPointsForRole('host'), 0.5);
     assert.equal(defaultPointsForRole('cook'), 0);
     assert.equal(defaultPointsForRole('manager'), 0);
+  });
+});
+
+describe('web tipPool loadTipPoolPeriod', () => {
+  const samplePool = { pool: { id: 'pool-1', status: 'open' }, contributions: [], payouts: [] };
+
+  it('returns both pool and shifts when both requests succeed', async () => {
+    const shift = makeShift({ id: 's1', staffId: 'u1', displayName: 'Luca' });
+    const res = await loadTipPoolPeriod(
+      async () => samplePool,
+      async () => ({ shifts: [shift] }),
+    );
+    assert.deepEqual(res, {
+      bundle: samplePool,
+      shifts: [shift],
+      poolError: null,
+      shiftsError: null,
+    });
+  });
+
+  it('preserves the tip pool when the shifts request fails', async () => {
+    const res = await loadTipPoolPeriod(
+      async () => samplePool,
+      async () => {
+        throw new Error('Shifts service unavailable');
+      },
+    );
+    assert.equal(res.bundle, samplePool);
+    assert.deepEqual(res.shifts, []);
+    assert.equal(res.poolError, null);
+    assert.equal(res.shiftsError, 'Shifts service unavailable');
+  });
+
+  it('reports poolError and clears bundle when the pool request fails', async () => {
+    const shift = makeShift({ id: 's1', staffId: 'u1', displayName: 'Luca' });
+    const res = await loadTipPoolPeriod(
+      async () => {
+        throw new Error('Pool not found');
+      },
+      async () => ({ shifts: [shift] }),
+    );
+    assert.equal(res.bundle, null);
+    assert.deepEqual(res.shifts, []);
+    assert.equal(res.poolError, 'Pool not found');
+    assert.equal(res.shiftsError, null);
   });
 });

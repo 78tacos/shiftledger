@@ -3,7 +3,7 @@ import { api } from '../api/client';
 import { Money } from '../components/Money';
 import { formatCents, formatDate, isoDate, lastFriday, roleLabel } from '../lib/format';
 import { useSession } from '../lib/session';
-import { buildPointDraft } from '../lib/tipPool';
+import { buildPointDraft, loadTipPoolPeriod } from '../lib/tipPool';
 import type { ServicePeriod, Shift, StaffMember, TipContribution, TipPayout, TipPool as TipPoolType, TipSource } from '../types';
 
 type PoolBundle = {
@@ -18,6 +18,7 @@ export function TipPool() {
   const [periodId, setPeriodId] = useState<string>('');
   const [bundle, setBundle] = useState<PoolBundle | null>(null);
   const [periodShifts, setPeriodShifts] = useState<Shift[]>([]);
+  const [shiftsError, setShiftsError] = useState<string | null>(null);
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [staffId, setStaffId] = useState('');
   const [amount, setAmount] = useState('40.00');
@@ -54,20 +55,18 @@ export function TipPool() {
     if (!periodId || !selectedPeriod) return;
     let cancelled = false;
     setError(null);
+    setShiftsError(null);
     setPeriodShifts([]);
-    Promise.all([
-      api<PoolBundle>(`/tip-pools/${periodId}`),
-      api<{ shifts: Shift[] }>(`/shifts?date=${selectedPeriod.serviceDate}`),
-    ])
-      .then(([poolRes, shiftRes]) => {
-        if (cancelled) return;
-        setBundle(poolRes);
-        setPeriodShifts(shiftRes.shifts);
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        setError(err instanceof Error ? err.message : 'Failed to load pool');
-      });
+    loadTipPoolPeriod(
+      () => api<PoolBundle>(`/tip-pools/${periodId}`),
+      () => api<{ shifts: Shift[] }>(`/shifts?date=${selectedPeriod.serviceDate}`),
+    ).then((result) => {
+      if (cancelled) return;
+      setBundle(result.bundle);
+      setPeriodShifts(result.shifts);
+      setError(result.poolError);
+      setShiftsError(result.shiftsError);
+    });
     return () => {
       cancelled = true;
     };
@@ -205,6 +204,9 @@ export function TipPool() {
               <button className="btn" type="button" disabled={busy} onClick={closePool} style={{ margin: '12px 0 18px' }}>
                 Close pool
               </button>
+            ) : null}
+            {bundle.payouts.length === 0 && shiftsError ? (
+              <p className="error">Could not load worked shifts preview: {shiftsError}</p>
             ) : null}
             <table className="table">
               <thead>
