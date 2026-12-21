@@ -384,6 +384,17 @@ export const tipPoolRoutes: FastifyPluginAsync<{ db: Db }> = async (app, opts) =
         return { ok: false, code: 400, error: message };
       }
 
+      if (parsed.data.allocations && parsed.data.allocations.length > 0) {
+        const staffIds = allocations.map((a) => a.staffId);
+        const foundStaff = await client.query<{ id: string }>(
+          `SELECT id FROM staff WHERE id = ANY($1::uuid[]) AND restaurant_id = $2`,
+          [staffIds, request.user.restaurantId],
+        );
+        if (foundStaff.rows.length !== staffIds.length) {
+          return { ok: false, code: 400, error: 'Staff not found' };
+        }
+      }
+
       const closedPool = await client.query(
         `
         UPDATE tip_pools

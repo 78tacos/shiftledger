@@ -120,7 +120,7 @@ const authPluginImpl: FastifyPluginAsync<{ db: Db }> = async (app, opts) => {
       FROM users u
       JOIN staff s ON s.user_id = u.id
       JOIN restaurants r ON r.id = s.restaurant_id
-      WHERE u.id = $1
+      WHERE u.id = $1 AND s.active = true
       `,
       [request.user.sub],
     );
