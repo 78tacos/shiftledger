@@ -392,13 +392,25 @@ class FakeTipPoolDb {
       return { rows, rowCount: rows.length };
     }
 
-    // SELECT staff
+    // SELECT staff (single active member for contribution)
     if (/^SELECT id FROM staff WHERE id = \$1 AND restaurant_id = \$2 AND active = true$/i.test(normalized)) {
       const staffId = String(params[0]);
       const restaurantId = String(params[1]);
       const member = this.staff.get(staffId);
       const rows =
         member && member.restaurant_id === restaurantId && member.active ? [{ id: member.id }] : [];
+      return { rows, rowCount: rows.length };
+    }
+
+    // SELECT staff batch (tenant membership check for close allocations)
+    if (/^SELECT id FROM staff WHERE id = ANY\(\$1::uuid\[\]\) AND restaurant_id = \$2$/i.test(normalized)) {
+      const staffIds = Array.isArray(params[0]) ? params[0].map(String) : [];
+      const restaurantId = String(params[1]);
+      const uniqueIds = new Set(staffIds);
+      const rows = [...uniqueIds]
+        .map((id) => this.staff.get(id))
+        .filter((m): m is StaffState => Boolean(m && m.restaurant_id === restaurantId))
+        .map((m) => ({ id: m.id }));
       return { rows, rowCount: rows.length };
     }
 
@@ -1095,6 +1107,35 @@ describe('tipPoolRoutes transactional locking and TOCTOU safety', () => {
     assert.equal(okRes.statusCode, 200);
     assert.equal(okRes.json().payouts[0].points, 0.01);
     assert.equal(okRes.json().payouts[0].amountCents, 1000);
+    db.assertLedgerBalanced();
+    await app.close();
+  });
+
+  it('rejects allocations containing staff from another restaurant or unknown ids', async () => {
+    const otherStaffId = 'cccccccc-cccc-4ccc-8ccc-cccccccc9999';
+    const db = new FakeTipPoolDb({ initialTotalCents: 2000 });
+    db.staff.set(otherStaffId, {
+      id: otherStaffId,
+      restaurant_id: OTHER_RESTAURANT_ID,
+      display_name: 'Other Tenant Staff',
+      active: true,
+    });
+    const app = await buildApp(db);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/tip-pools/${POOL_ID}/close`,
+      payload: {
+        allocations: [
+          { staffId: SERVER_A, points: 1 },
+          { staffId: otherStaffId, points: 1 },
+        ],
+      },
+    });
+    assert.equal(res.statusCode, 400);
+    assert.deepEqual(res.json(), { error: 'Staff not found' });
+    assert.equal(db.committed.pools.get(POOL_ID)?.status, 'open');
+    assert.equal(db.committed.payouts.length, 0);
     db.assertLedgerBalanced();
     await app.close();
   });
